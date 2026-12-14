@@ -132,6 +132,55 @@
         .card.tapped {
             transform: rotate(90deg);
             margin: 0 13px;
+            filter: brightness(0.72);
+            border-color: #95a5a6;
+        }
+        .card.tapped::after {
+            content: "行動済";
+            position: absolute;
+            bottom: 3px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(0, 0, 0, 0.78);
+            color: #f1c40f;
+            font-size: 9px;
+            font-weight: bold;
+            padding: 1px 4px;
+            border-radius: 3px;
+            white-space: nowrap;
+        }
+        .turn-bar-row {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            background: rgba(255, 255, 255, 0.08);
+            padding: 4px 8px;
+            border-radius: 6px;
+        }
+        .turn-indicator {
+            font-weight: bold;
+            font-size: 13px;
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+        .turn-indicator.my-turn { color: #2ecc71; }
+        .turn-indicator.enemy-turn { color: #ff7675; }
+        .end-turn-btn {
+            background: #e67e22;
+            color: white;
+            border: none;
+            padding: 5px 12px;
+            border-radius: 5px;
+            font-weight: bold;
+            font-size: 12px;
+            cursor: pointer;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+        .end-turn-btn:disabled {
+            background: #7f8c8d;
+            opacity: 0.55;
+            cursor: not-allowed;
         }
         .card .damage-btn {
             position: absolute;
@@ -391,6 +440,11 @@
 
         <!-- 中央ステータスバー -->
         <div class="center-bar">
+            <!-- ターン表示＆終了バー -->
+            <div class="turn-bar-row">
+                <div class="turn-indicator my-turn" id="turnIndicator">🟢 自分のターン</div>
+                <button class="end-turn-btn" id="endTurnBtn" title="攻撃せずにターンを渡す">パス（ターン終了） ⏭️</button>
+            </div>
             <!-- HP表示バー -->
             <div class="hp-bar-row">
                 <div class="hp-box my-hp">
@@ -486,6 +540,8 @@
         let myHp = INITIAL_HP;
         let enemyHp = INITIAL_HP;
         let pendingAttackCardId = null;
+        let isMyTurn = true;
+        let isHost = true;
 
         let peer = null;
         let conn = null;
@@ -515,6 +571,8 @@
         const myHpMinusBtn = document.getElementById('myHpMinusBtn');
         const myHpPlusBtn = document.getElementById('myHpPlusBtn');
         const resetHpBtn = document.getElementById('resetHpBtn');
+        const turnIndicator = document.getElementById('turnIndicator');
+        const endTurnBtn = document.getElementById('endTurnBtn');
 
         const attackModal = document.getElementById('attackModal');
         const modalEnemyHp = document.getElementById('modalEnemyHp');
@@ -574,9 +632,12 @@
         // 部屋を作る
         createRoomBtn.addEventListener('click', () => {
             const roomCode = Math.floor(1000 + Math.random() * 9000);
+            isHost = true;
+            isMyTurn = true;
             createRoomBtn.disabled = true;
             joinRoomBtn.disabled = true;
             roomStatus.textContent = "準備中...";
+            updateUI();
 
             try {
                 if (typeof Peer === 'undefined') {
@@ -619,9 +680,12 @@
                 return;
             }
             joinModal.style.display = 'none';
+            isHost = false;
+            isMyTurn = false;
             createRoomBtn.disabled = true;
             joinRoomBtn.disabled = true;
             roomStatus.textContent = "接続中...";
+            updateUI();
 
             try {
                 if (typeof Peer === 'undefined') {
@@ -646,7 +710,9 @@
             conn.on('open', () => {
                 roomStatus.textContent = "🟢 対戦中！";
                 roomStatus.style.color = "#2ecc71";
-                showToast("対戦相手と接続しました！");
+                isMyTurn = isHost;
+                updateUI();
+                showToast(isMyTurn ? "接続完了！あなたが先攻（自分のターン）です" : "接続完了！相手が先攻です");
                 syncState();
             });
             conn.on('data', (data) => {
@@ -658,6 +724,13 @@
                         enemyHp = data.myHp;
                     }
                     updateUI();
+                } else if (data.type === 'END_TURN') {
+                    isMyTurn = true;
+                    // 相手が攻撃表示した（またはパスした）ので、自分の行動不能が解除されカードが縦向きに戻る
+                    myField.forEach(c => { c.tapped = false; });
+                    updateUI();
+                    syncState();
+                    showToast("🟢 相手が行動しました！あなたのターンです！");
                 } else if (data.type === 'ATTACK') {
                     const dmg = Number(data.damage) || 0;
                     myHp = Math.max(0, myHp - dmg);
@@ -700,19 +773,40 @@
             updateUI();
             syncState();
         });
+
         myHpPlusBtn.addEventListener('click', () => {
             myHp += 500;
             updateUI();
             syncState();
         });
+
         resetHpBtn.addEventListener('click', () => {
             myHp = INITIAL_HP;
             enemyHp = INITIAL_HP;
             updateUI();
+            syncState();
             if (conn && conn.open) {
                 conn.send({ type: 'RESET_HP' });
             }
-            showToast("HPを10000にリセットしました！");
+            showToast("お互いのHPを10000にリセットしました");
+        });
+
+        // ターン終了処理（パスして相手にターンを渡す）
+        endTurnBtn.addEventListener('click', () => {
+            if (!isMyTurn) return;
+
+            if (conn && conn.open) {
+                isMyTurn = false;
+                updateUI();
+                syncState();
+                conn.send({ type: 'END_TURN' });
+                showToast("パスしました（相手が攻撃するまで待機中）");
+            } else {
+                // 未接続（ソロテスト・プレビュー環境）では相手が攻撃した想定でターンが戻る
+                myField.forEach(c => { c.tapped = false; });
+                updateUI();
+                showToast("ターン経過！相手が行動した想定で自分のカードが回復しました");
+            }
         });
 
         // クイックダメージボタン
@@ -754,11 +848,29 @@
                 if (enemyHp === 0) {
                     showToast(`🏆 ${dmg}ダメージ！相手のHPを0にして勝利！`);
                 } else {
-                    showToast(`⚔️ 相手に ${dmg} ダメージを与えた！`);
+                    showToast(`⚔️ ${dmg}ダメージ！相手が攻撃するまで行動不能になります`);
                 }
+            } else {
+                showToast("攻撃表示にしました！相手が攻撃するまで行動不能になります");
             }
-            updateUI();
-            syncState();
+
+            // 攻撃表示にしたので自動的に自分のターンが終了し、相手が攻撃表示するまで行動不能になる
+            if (conn && conn.open) {
+                isMyTurn = false;
+                updateUI();
+                syncState();
+                conn.send({ type: 'END_TURN' });
+            } else {
+                // ソロテスト・プレビュー環境では一度行動不能状態を見せてからテスト用相手が反撃する
+                isMyTurn = false;
+                updateUI();
+                setTimeout(() => {
+                    isMyTurn = true;
+                    myField.forEach(c => { c.tapped = false; });
+                    updateUI();
+                    showToast("🤖 (テスト) 相手が攻撃表示しました！あなたのターン！");
+                }, 1500);
+            }
         }
 
         // 写真からデッキ生成
@@ -865,6 +977,10 @@
 
         // ドロー処理
         drawBtn.addEventListener('click', () => {
+            if (!isMyTurn) {
+                showToast('相手のターン中はドローできません！', true);
+                return;
+            }
             if (deck.length === 0) {
                 showToast('山札がありません！写真選択かお試し山札を押してください', true);
                 return;
@@ -877,6 +993,10 @@
         });
 
         function playCard(cardId) {
+            if (!isMyTurn) {
+                showToast('相手のターン中は手札を出せません！', true);
+                return;
+            }
             const index = hand.findIndex(c => c.id === cardId);
             if (index !== -1) {
                 const card = hand.splice(index, 1)[0];
@@ -888,21 +1008,20 @@
         }
 
         function toggleTap(cardId) {
+            if (!isMyTurn) {
+                showToast('相手が攻撃表示するまで何もできません！', true);
+                return;
+            }
             const card = myField.find(c => c.id === cardId);
             if (!card) return;
 
             if (!card.tapped) {
-                // 縦向き→横向き（攻撃）にする時はダメージ入力モーダルを開く
+                // 縦向き→横向き（攻撃表示）にする時はダメージ入力モーダルを開く
                 pendingAttackCardId = cardId;
                 modalEnemyHp.textContent = enemyHp;
                 attackDamageInput.value = '';
                 attackModal.style.display = 'flex';
                 setTimeout(() => attackDamageInput.focus(), 50);
-            } else {
-                // すでに横向きなら縦向きに戻す
-                card.tapped = false;
-                updateUI();
-                syncState();
             }
         }
 
@@ -920,6 +1039,19 @@
             deckCountText.textContent = deck.length;
             graveCount.textContent = graveyard.length;
             handCountText.textContent = `${hand.length}枚`;
+
+            // ターン表示とボタン制御の更新
+            if (isMyTurn) {
+                turnIndicator.textContent = "🟢 自分のターン（行動可能）";
+                turnIndicator.className = "turn-indicator my-turn";
+                endTurnBtn.disabled = false;
+                drawBtn.disabled = false;
+            } else {
+                turnIndicator.textContent = "🔴 行動不能（相手の攻撃待ち）";
+                turnIndicator.className = "turn-indicator enemy-turn";
+                endTurnBtn.disabled = true;
+                drawBtn.disabled = true;
+            }
 
             // HP表示更新
             myHpText.textContent = myHp;
